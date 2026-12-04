@@ -1,0 +1,249 @@
+#!/usr/bin/env node
+// WorkBuddy 本地桥：把 dsh-connect-workbuddy 的登录态 + 上游客户端包成
+// 一个 OpenAI 兼容的 HTTP 服务，任何软件都能直接调用 WorkBuddy 的模型与积分。
+//
+// 用法：
+//   node tools/farm.mjs          # 一次性：建依赖链接
+//   node bridge.mjs              # 启动，默认 127.0.0.1:8791
+//
+// 接口：
+//   GET  /health
+//   GET  /api/accounts?region=cn|global
+//   GET  /api/credits?region=cn&account=ID
+//   GET  /api/checkin?region=cn      POST /api/checkin?region=cn
+//   GET  /v1/models?region=cn
+//   POST /v1/chat/completions        （OpenAI 兼容，支持 stream:true）
+import { createServer } from 'node:http'
+import { spawnSync } from 'node:child_process'
+import { readFileSync, writeFileSync, existsSync } from 'node:fs'
+import { randomBytes } from 'node:crypto'
+import { join, dirname } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { homedir } from 'node:os'
+
+const here = dirname(fileURLToPath(import.meta.url))
+
+let wb
+try {
+  wb = await import('dsh-connect-workbuddy')
+} catch (error) {
+  if (process.platform !== 'win32' && !process.execArgv.includes('--preserve-symlinks')) {
+    // ESM 解析会回到真实路径，只有带这两个开关才能从农场里找到 peer 依赖
+    const r = spawnSync(
+      process.execPath,
+      ['--preserve-symlinks', '--preserve-symlinks-main', fileURLToPath(import.meta.url), ...process.argv.slice(2)],
+      { stdio: 'inherit', env: process.env }
+    )
+    process.exit(r.status ?? 1)
+  }
+  console.error('[bridge] 载入 dsh-connect-workbuddy 失败：', error.message)
+  console.error('[bridge] 先跑 `node tools/farm.mjs`，并确认插件已装进某个 profile。')
+  process.exit(1)
+}
+
+const {
+  WorkBuddyCredentialStore,
+  WorkBuddyUpstreamClient,
+  workbuddyOwnAuthPath,
+  WORKBUDDY_CONNECT_VERSION,
+} = wb
+
+const PORT = Number(process.env.WB_BRIDGE_PORT || 8792)
+const HOST = process.env.WB_BRIDGE_HOST || '127.0.0.1'
+
+// ——— 桥自己的 Bearer ——
+function loadToken() {
+  if (process.env.WB_BRIDGE_TOKEN) return process.env.WB_BRIDGE_TOKEN
+  const file = join(homedir(), '.workbuddy-bridge-token')
+  if (existsSync(file)) return readFileSync(file, 'utf8').trim()
+  const token = 'wb-' + randomBytes(24).toString('hex')
+  writeFileSync(file, token + '\n', { mode: 0o600 })
+  return token
+}
+const TOKEN = loadToken()
+
+
+const client = new WorkBuddyUpstreamClient()
+
+// 一个区一个 store；refresh 直接借上游客户端的刷新接口
+const stores = new Map()
+function storeOf(region) {
+  if (region !== 'cn' && region !== 'global') throw new Error(`unknown region: ${region}`)
+  let s = stores.get(region)
+  if (s === undefined) {
+    s = new WorkBuddyCredentialStore({
+      region,
+      refresh: (credential) => client.refreshToken(credential),
+    })
+    stores.set(region, s)
+  }
+  return s
+}
+
+async function credentialOf(region, accountId) {
+  const store = storeOf(region)
+  if (accountId) {
+    const c = await store.credentialFor(accountId)
+    if (c === undefined) throw Object.assign(new Error('account not found'), { status: 404 })
+    return c
+  }
+  return await store.resolve()
+}
+
+function send(res, status, body, headers = {}) {
+  const text = typeof body === 'string' ? body : JSON.stringify(body)
+  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', ...headers })
+  res.end(text)
+}
+
+function fail(res, status, code, message) {
+  send(res, status, { error: { code, message, type: 'workbuddy_bridge' } })
+}
+
+function authorized(req) {
+  const raw = req.headers.authorization || ''
+  return raw.startsWith('Bearer ') && raw.slice(7).trim() === TOKEN
+}
+
+// 区的三种指定方式：?region= / X-WB-Region 头 / 模型名前缀 global:xxx
+function regionOf(req, url, modelId) {
+  const direct = url.searchParams.get('region') || req.headers['x-wb-region']
+  if (direct === 'cn' || direct === 'global') return direct
+  if (typeof modelId === 'string' && modelId.startsWith('global:')) return 'global'
+  return 'cn'
+}
+
+function modelIdOf(modelId) {
+  if (typeof modelId === 'string' && modelId.includes(':')) return modelId.slice(modelId.indexOf(':') + 1)
+  return modelId
+}
+
+async function readBody(req, limit = 8 << 20) {
+  const chunks = []
+  let size = 0
+  for await (const chunk of req) {
+    size += chunk.length
+    if (size > limit) throw Object.assign(new Error('body too large'), { status: 413 })
+    chunks.push(chunk)
+  }
+  return Buffer.concat(chunks).toString('utf8')
+}
+
+const server = createServer(async (req, res) => {
+  const url = new URL(req.url || '/', `http://${HOST}:${PORT}`)
+  const path = url.pathname
+  try {
+    if (path === '/health') {
+      const out = { ok: true, plugin: WORKBUDDY_CONNECT_VERSION, features: ['accounts', 'credits', 'checkin', 'models', 'chat', 'login'], regions: {} }
+      for (const region of ['cn', 'global']) {
+        try {
+          const accounts = await storeOf(region).accounts()
+          out.regions[region] = { accounts: accounts.length, authPath: workbuddyOwnAuthPath(region) }
+        } catch (error) {
+          out.regions[region] = { error: String(error && error.message) }
+        }
+      }
+      return send(res, 200, out)
+    }
+
+    if (!authorized(req)) return fail(res, 401, 'unauthorized', 'Bearer token required')
+
+    if (path === '/api/login/start' && (req.method === 'POST' || req.method === 'GET')) {
+      const region = regionOf(req, url)
+      const answer = await oauth.start(region)
+      return send(res, 200, { region, ...answer })
+    }
+
+    if (path === '/api/login/poll' && req.method === 'POST') {
+      const region = regionOf(req, url)
+      const raw = await readBody(req)
+      const payload = JSON.parse(raw || '{}')
+      if (typeof payload.loginId !== 'string' || payload.loginId === '') return fail(res, 400, 'bad_login_id', 'loginId required')
+      const answer = await oauth.poll(region, payload.loginId, storeOf(region))
+      return send(res, 200, { region, ...answer })
+    }
+
+    if (path === '/api/accounts') {
+      const accounts = await storeOf(regionOf(req, url)).accounts()
+      return send(res, 200, { accounts })
+    }
+
+    if (path === '/api/credits') {
+      const credential = await credentialOf(regionOf(req, url), url.searchParams.get('account'))
+      const credits = await client.fetchCredits(credential)
+      return send(res, 200, credits)
+    }
+
+    if (path === '/api/checkin') {
+      const region = regionOf(req, url)
+      const credential = await credentialOf(region, url.searchParams.get('account'))
+      if (req.method === 'POST') {
+        const claim = await client.claimDailyCheckin(credential)
+        return send(res, 200, { claim })
+      }
+      return send(res, 200, await client.fetchCheckinStatus(credential))
+    }
+
+    if (path === '/v1/models') {
+      const region = regionOf(req, url)
+      const credential = await credentialOf(region, url.searchParams.get('account'))
+      const read = await client.fetchModels(credential)
+      const prefix = region === 'global' ? 'global:' : ''
+      return send(res, 200, {
+        object: 'list',
+        region,
+        data: read.models.map((m) => ({
+          id: prefix + m.id,
+          object: 'model',
+          created: 0,
+          owned_by: 'workbuddy',
+          raw: m,
+        })),
+      })
+    }
+
+    if (path === '/v1/chat/completions' && req.method === 'POST') {
+      const raw = await readBody(req)
+      const body = JSON.parse(raw)
+      const region = regionOf(req, url, body.model)
+      const credential = await credentialOf(region, url.searchParams.get('account'))
+      body.model = modelIdOf(body.model)
+      body.stream = body.stream !== false
+      const result = await client.chatStream(credential, JSON.stringify(body))
+      if (!result.ok) {
+        return send(res, result.status || 502, {
+          error: { code: result.kind, message: result.message, detail: result.detail },
+        })
+      }
+      res.writeHead(200, {
+        'Content-Type': result.response.headers.get('content-type') || 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache',
+        Connection: 'keep-alive',
+        'X-Accel-Buffering': 'no',
+      })
+      const reader = result.response.body.getReader()
+      for (;;) {
+        const { done, value } = await reader.read()
+        if (done) break
+        res.write(Buffer.from(value))
+      }
+      res.end()
+      return
+    }
+
+    return fail(res, 404, 'not_found', `no such route: ${req.method} ${path}`)
+  } catch (error) {
+    const message = String((error && error.message) || error)
+    if (/no signed-in WorkBuddy account/i.test(message)) {
+      return fail(res, 409, 'not_logged_in', message)
+    }
+    if (/encrypted/i.test(message)) return fail(res, 409, 'credential_encrypted', message)
+    const status = error && error.status ? error.status : 500
+    return fail(res, status, 'bridge_error', message)
+  }
+})
+
+server.listen(PORT, HOST, () => {
+  console.log(`[bridge] workbuddy ${WORKBUDDY_CONNECT_VERSION} 监听 http://${HOST}:${PORT}`)
+  console.log(`[bridge] token: ${TOKEN}`)
+})

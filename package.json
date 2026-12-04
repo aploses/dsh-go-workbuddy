@@ -1,0 +1,72 @@
+{
+  "name": "dsh-go-workbuddy",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "main": "lib/index.js",
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "engines": {
+    "dsh": ">=0.2.1-rc.2 <0.3.0-0"
+  },
+  "dshGo": {
+    "v": 1,
+    "title": {
+      "zh": "WorkBuddy",
+      "en": "WorkBuddy"
+    },
+    "icon": "coin",
+    "contributes": {
+      "composer.actions": [
+        {
+          "id": "login",
+          "label": {
+            "zh": "WB",
+            "en": "WB"
+          },
+          "icon": "account"
+        }
+      ],
+      "composer.strip": [
+        {
+          "id": "state",
+          "icon": "coin",
+          "panel": "main"
+        }
+      ],
+      "panels": [
+        {
+          "id": "main",
+          "title": {
+            "zh": "WorkBuddy 积分",
+            "en": "WB credits"
+          },
+          "icon": "coin",
+          "placement": [
+            "session.tab",
+            "features"
+          ]
+        }
+      ]
+    }
+  },
+  "description": "WorkBuddy credits, daily check-in and sign-in as native dsh-go pills and panels. Self-contained: vendor core + built-in QR login.",
+  "author": "YG",
+  "license": "MIT",
+  "homepage": "https://github.com/aploses/dsh-go-workbuddy",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/aploses/dsh-go-workbuddy.git"
+  },
+  "keywords": [
+    "dsh-plugin",
+    "dsh-go",
+    "workbuddy",
+    "codebuddy",
+    "credits",
+    "checkin"
+  ]
+}
