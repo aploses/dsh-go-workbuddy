@@ -1,68 +1,65 @@
-# local-workbuddy
+# dsh-go-workbuddy
 
-dsh-go 手机原生界面里的 WorkBuddy 入口：输入框上方一条积分胶囊、一个签到胶囊，
-加上「积分」和「模型」两个原生面板。数据全部来自本机已登录的 WorkBuddy 账号。
+WorkBuddy 的 dsh-go 手机原生插件：输入框上方一条积分胶囊 + 一个「WorkBuddy 积分」原生面板。
+数据来自本机已登录的 WorkBuddy 账号；积分、签到、切号、用量统计都在面板里完成。
 
-## 为什么要有它
+## 特点
 
-`dsh-connect-workbuddy` 本体是给 Harness 网页版用的：设置卡片是 web 组件，Flutter
-界面里看不到；它自带的 `/v1` 网关只绑在插件进程内的随机端口，外部拿不到。
-所以这里做了两件事：
-
-1. `bridge/` 里放了一个本地桥，直连插件导出的 `WorkBuddyCredentialStore` /
-   `WorkBuddyUpstreamClient`（复用登录态与自动续期，不碰任何账号状态）。
-2. `lib/index.js` 把桥的数据画成原生胶囊和面板；首次用到时自动起桥。
-
-结构照抄 `local-codearts` 那套：`package.json` 的 `dshGo.contributes` 声明界面，
-`lib/index.js` 在 `ctx.inject(['dshGo'], …)` 里写处理逻辑。
+- **自包含**：`bridge/vendor/dsh-connect-workbuddy` 自带 provider 核心，安装即带模型，
+  不需要另外装 `dsh-connect-workbuddy`，也不依赖市场里的独立包。
+- **面板切号真的生效**：点账号切换会写入引擎的账号钉选，下一条聊天消息就用新号，
+  不只是改面板显示。
+- **全账号自动签到**：引擎在线时每 30 分钟检查一次，把本机所有账号逐个签到。
+- **用量统计**：面板里有「今日请求 / tokens」和按小时的 token 柱状图（本机账本）。
 
 ## 界面
 
 | 位置 | 内容 |
 | --- | --- |
-| 输入框上方胶囊 | `WB 登录`（检查登录态，没登录就复制网页版地址） |
-| 输入框上方胶囊 | `WB 签到`（一键领今日积分，会真写账号） |
-| 输入框上方状态条 | `WB 余 N 积分`，5 分钟刷新一次 |
-| 面板「WorkBuddy 积分」 | 剩余积分、区域、账号、今日签到、连续天数、积分包列表、刷新 / 签到 / 切区 |
-| 面板「WorkBuddy 模型」 | 当前区可用模型，点一行复制模型 id |
-| 加号面板 `WB 模型` | 直接打开模型面板 |
+| 输入框上方胶囊 | 剩余积分 / 未登录 / 桥未启动（每 5 分钟刷新） |
+| 面板「WorkBuddy 积分」 | 剩余积分、区域、账号、今日签到、连续天数、今日获得、积分包列表 |
+| 面板内 | 今日请求 / tokens、按小时用量柱状图 |
+| 面板内 | 刷新、签到、加账号、退出账号按钮 + 自动签到开关 |
+| 面板内账号列表 | 点一行切换账号（聊天账号同步切换） |
 
 面板出现在对话详情页「插件」页签和「全部功能」。
 
-## 依赖
+## 安装与使用
 
-- 本机装 `dsh-connect-workbuddy`（web profile），且至少登录过一个区。
-- 桥的 `node_modules` 是符号链接农场：`bridge/tools/farm.mjs` 会把 `/opt/dsh/node_modules`
-  和各 profile 的 `node_modules` 链过来。首次用桥时插件会自动跑一次，也可以手动：
+装进 dsh-go 的 web profile 即可，无需其它前置包：
 
 ```sh
-cd ~/.dsh/dsh-go/plugins/local-workbuddy/bridge
+dsh plugin --profile web add <本目录>
+```
+
+首次用到时插件会自动起本地桥（`bridge/bridge.mjs`）。桥的 `node_modules` 是符号链接
+农场，`bridge/tools/farm.mjs` 会把宿主和 profile 的依赖链过来，首次自动跑一次；
+只有在换环境或依赖解析失败时才需要手动：
+
+```sh
+cd <本目录>/bridge
 node tools/farm.mjs
-node --preserve-symlinks --preserve-symlinks-main bridge.mjs
 ```
 
 ## 登录
 
-插件不发起登录，只读登录态：
+插件不发起登录，只读本机登录态。登录入口：手机浏览器打开 `http://127.0.0.1:3080`
+→ 设置 → WorkBuddy → 扫码。面板里的「加账号」会打开登录地址。
 
-- 国内版 `/root/.dsh/.workbuddy-auth.cn.json`
-- 国际版 `/root/.dsh/.workbuddy-auth.global.json`
+## 独立桥
 
-登录入口：手机浏览器打开 `http://127.0.0.1:3080` → 设置 → WorkBuddy → 扫码。
-点「WB 登录」胶囊会把地址复制到剪贴板。
+`bridge/bridge.mjs` 本身是 OpenAI 兼容服务，可被其它软件复用：
 
-## 对外还能单独用
-
-`bridge/bridge.mjs` 本身就是个 OpenAI 兼容服务（`/v1/models`、`/v1/chat/completions`，
-外加 `/api/accounts`、`/api/credits`、`/api/checkin`），任何软件都能把 base_url 指过来：
-
-```bash
-node bridge.mjs      # 127.0.0.1:8791，Bearer 在 ~/.workbuddy-bridge-token
-```
+- `GET /health`、`GET /api/accounts`、`GET /api/credits`、`GET /api/checkin`
+- `GET /api/usage`（本机用量账本）
+- `POST /v1/chat/completions`（支持 `stream:true`）
+- Bearer token 在 `~/.workbuddy-bridge-token`
 
 ## 卸载
 
 ```sh
 dsh plugin --profile web remove local-workbuddy
 ```
-再删本目录。
+
+再删本目录。注意本插件不注册模型 provider 本身——模型由自带的 vendor 提供，
+卸载后如需模型请另行安装对应 provider。
