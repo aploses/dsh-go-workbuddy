@@ -4,5 +4,5 @@
 - insert:
     - id: dsh-connect-workbuddy
       name: dsh-connect-workbuddy
-    - id: dsh-go-workbuddy
-      name: dsh-go-workbuddy
+    - id: local-workbuddy
+      name: local-workbuddy
