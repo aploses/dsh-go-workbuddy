@@ -68,6 +68,62 @@ const client = new WorkBuddyUpstreamClient()
 const creditCache = new Map()
 const checkinCache = new Map()
 
+// ——— 本机用量账本（对齐码道 .codearts-usage.json 的格式）———
+// 上游只给「每次请求的 usage」，不按「本机」维度统计；这里把经本桥发出的请求
+// 累计成按天 / 小时 / 账号 / 模型的 token 用量，落盘在 $DSH_HOME/.workbuddy-usage.json。
+const USAGE_FILE = join(process.env.DSH_HOME || join(homedir(), '.dsh'), '.workbuddy-usage.json')
+const USAGE_RETENTION_DAYS = 30
+function localDay(at = Date.now()) {
+  const d = new Date(at), p = (n) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`
+}
+function localHour(at = Date.now()) { return String(new Date(at).getHours()).padStart(2, '0') }
+function posInt(v) { return typeof v === 'number' && Number.isFinite(v) && v > 0 ? Math.floor(v) : 0 }
+function nested(details, key) { return details && typeof details === 'object' ? details[key] : undefined }
+function usageFromRaw(raw) {
+  const prompt = posInt(raw?.prompt_tokens)
+  const completion = posInt(raw?.completion_tokens)
+  const cached = Math.min(posInt(nested(raw?.prompt_tokens_details, 'cached_tokens') ?? raw?.cached_tokens ?? raw?.prompt_cache_hit_tokens), prompt)
+  const reasoning = Math.min(posInt(nested(raw?.completion_tokens_details, 'reasoning_tokens') ?? raw?.reasoning_tokens), completion)
+  const total = posInt(raw?.total_tokens) || (prompt + completion)
+  return { requests: 1, promptTokens: prompt, completionTokens: completion, totalTokens: total, cachedTokens: cached, reasoningTokens: reasoning }
+}
+function emptyTotals() { return { requests: 0, promptTokens: 0, completionTokens: 0, totalTokens: 0, cachedTokens: 0, reasoningTokens: 0 } }
+function addTotals(into, add) {
+  into.requests += add.requests || 0
+  into.promptTokens += add.promptTokens || 0
+  into.completionTokens += add.completionTokens || 0
+  into.totalTokens += add.totalTokens || 0
+  into.cachedTokens += add.cachedTokens || 0
+  into.reasoningTokens += add.reasoningTokens || 0
+}
+function readUsageBook() {
+  try { const d = JSON.parse(readFileSync(USAGE_FILE, 'utf8')); return d && typeof d === 'object' && d.days ? d : { version: 1, days: {} } }
+  catch { return { version: 1, days: {} } }
+}
+let usageWriteQueue = Promise.resolve()
+function recordUsage(raw, account, model) {
+  if (!raw) return
+  const t = usageFromRaw(raw)
+  if (t.totalTokens <= 0 && t.promptTokens <= 0) return
+  usageWriteQueue = usageWriteQueue.then(() => {
+    try {
+      const book = readUsageBook()
+      const day = localDay(), hour = localHour()
+      const d = book.days[day] || (book.days[day] = { models: {}, accounts: {}, hours: {} })
+      d.models ||= {}; d.accounts ||= {}; d.hours ||= {}
+      for (const [bucket, key] of [[d.models, model || 'unknown'], [d.accounts, account || 'unknown'], [d.hours, hour]]) {
+        bucket[key] ||= emptyTotals()
+        addTotals(bucket[key], t)
+      }
+      // 只留最近 N 天
+      const keys = Object.keys(book.days).sort()
+      while (keys.length > USAGE_RETENTION_DAYS) delete book.days[keys.shift()]
+      writeFileSync(USAGE_FILE, JSON.stringify(book), 'utf8')
+    } catch {}
+  })
+}
+
 // 一个区一个 store；refresh 直接借上游客户端的刷新接口
 const stores = new Map()
 function storeOf(region) {
@@ -182,6 +238,18 @@ const server = createServer(async (req, res) => {
       return send(res, 200, { ok: true })
     }
 
+    if (path === '/api/usage') {
+      const book = readUsageBook()
+      const day = localDay()
+      const d = book.days[day] || {}
+      const hours = d.hours || {}
+      return send(res, 200, {
+        requests: Object.values(hours).reduce((n, h) => n + (h.requests || 0), 0),
+        totalTokens: Object.values(hours).reduce((n, h) => n + (h.totalTokens || 0), 0),
+        hours,
+      })
+    }
+
     if (path === '/api/accounts') {
       const accounts = await storeOf(regionOf(req, url)).accounts()
       return send(res, 200, { accounts })
@@ -265,6 +333,7 @@ const server = createServer(async (req, res) => {
         // 有些客户端校验两者一致，这里把每个 chunk 的 model 改回请求值。
         const reader = result.response.body.getReader()
         const requestedModel = body.model
+        const aid = url.searchParams.get('account') || ''
         let carry = ''
         for (;;) {
           const { done, value } = await reader.read()
@@ -277,6 +346,7 @@ const server = createServer(async (req, res) => {
             try {
               const j = JSON.parse(line.slice(5).trim())
               if (j.model !== undefined) j.model = requestedModel
+              if (j.usage) recordUsage(j.usage, aid, requestedModel)
               return 'data: ' + JSON.stringify(j)
             } catch { return line }
           })
@@ -298,7 +368,7 @@ const server = createServer(async (req, res) => {
           const j = JSON.parse(data)
           const delta = j.choices?.[0]?.delta?.content
           if (typeof delta === 'string') content += delta
-          if (j.usage) out.usage = j.usage
+          if (j.usage) { out.usage = j.usage; recordUsage(j.usage, url.searchParams.get('account') || '', body.model) }
         } catch {}
       }
       out.choices[0].message.content = content
