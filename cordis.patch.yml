@@ -1,4 +1,8 @@
-# id: 唯一即可；name 必须与 package.json 的 name 一致。
+# 一个插件带齐：dsh-connect-workbuddy 提供 provider/登录/模型，local-workbuddy 提供原生入口。
+# provider 的代码来自本插件自带的 vendor 副本（bridge/vendor/dsh-connect-workbuddy），
+# 由 profile 的 node_modules 里同名链接指向它；不再依赖单独安装的市场包。
 - insert:
+    - id: dsh-connect-workbuddy
+      name: dsh-connect-workbuddy
     - id: dsh-go-workbuddy
       name: dsh-go-workbuddy
