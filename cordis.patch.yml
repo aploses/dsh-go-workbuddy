@@ -1,6 +1,5 @@
-# 一个插件带齐：dsh-connect-workbuddy 提供 provider/登录/模型，local-workbuddy 提供原生入口。
-# provider 的代码来自本插件自带的 vendor 副本（bridge/vendor/dsh-connect-workbuddy），
-# 由 profile 的 node_modules 里同名链接指向它；不再依赖单独安装的市场包。
+# 一个插件带齐：dsh-connect-workbuddy 提供 provider/登录/模型，dsh-go-workbuddy 提供原生入口。
+# provider 通过 package.json dependencies 自动安装，无需单独手动安装。
 - insert:
     - id: dsh-connect-workbuddy
       name: dsh-connect-workbuddy
