@@ -166,6 +166,16 @@ const server = createServer(async (req, res) => {
       return send(res, 200, { region, ...answer })
     }
 
+    if (path === '/api/account/remove' && req.method === 'POST') {
+      const region = regionOf(req, url)
+      const target = url.searchParams.get('account')
+      if (target === null || target === '') return fail(res, 400, 'bad_account', 'account required')
+      await storeOf(region).removeAccount(target)
+      creditCache.clear()
+      checkinCache.clear()
+      return send(res, 200, { ok: true, account: target })
+    }
+
     if (path === '/api/cache/clear') {
       creditCache.clear()
       checkinCache.clear()
