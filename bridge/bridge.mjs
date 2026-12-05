@@ -20,6 +20,7 @@ import { randomBytes } from 'node:crypto'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { homedir } from 'node:os'
+import * as oauth from './oauth.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 
@@ -64,6 +65,8 @@ const TOKEN = loadToken()
 
 
 const client = new WorkBuddyUpstreamClient()
+const creditCache = new Map()
+const checkinCache = new Map()
 
 // 一个区一个 store；refresh 直接借上游客户端的刷新接口
 const stores = new Map()
@@ -163,25 +166,51 @@ const server = createServer(async (req, res) => {
       return send(res, 200, { region, ...answer })
     }
 
+    if (path === '/api/cache/clear') {
+      creditCache.clear()
+      checkinCache.clear()
+      return send(res, 200, { ok: true })
+    }
+
     if (path === '/api/accounts') {
       const accounts = await storeOf(regionOf(req, url)).accounts()
       return send(res, 200, { accounts })
     }
 
     if (path === '/api/credits') {
-      const credential = await credentialOf(regionOf(req, url), url.searchParams.get('account'))
+      const region = regionOf(req, url)
+      const acct = url.searchParams.get('account')
+      const key = `${region}:${acct ?? ''}`
+      const nowT = Date.now()
+      const hit = creditCache.get(key)
+      const force = url.searchParams.get('force') === '1'
+      if (hit !== undefined && !force && nowT - hit.at < 300_000) {
+        return send(res, 200, hit.value)
+      }
+      const credential = await credentialOf(region, acct)
       const credits = await client.fetchCredits(credential)
+      creditCache.set(key, { at: nowT, value: credits })
       return send(res, 200, credits)
     }
 
     if (path === '/api/checkin') {
       const region = regionOf(req, url)
-      const credential = await credentialOf(region, url.searchParams.get('account'))
+      const acct = url.searchParams.get('account')
+      const key = `${region}:${acct ?? ''}`
+      const credential = await credentialOf(region, acct)
       if (req.method === 'POST') {
         const claim = await client.claimDailyCheckin(credential)
+        checkinCache.delete(key)
+        creditCache.delete(key)
         return send(res, 200, { claim })
       }
-      return send(res, 200, await client.fetchCheckinStatus(credential))
+      const nowT = Date.now()
+      const force = url.searchParams.get('force') === '1'
+      const hit = checkinCache.get(key)
+      if (hit !== undefined && !force && nowT - hit.at < 300_000) return send(res, 200, hit.value)
+      const status = await client.fetchCheckinStatus(credential)
+      checkinCache.set(key, { at: nowT, value: status })
+      return send(res, 200, status)
     }
 
     if (path === '/v1/models') {
@@ -208,27 +237,62 @@ const server = createServer(async (req, res) => {
       const region = regionOf(req, url, body.model)
       const credential = await credentialOf(region, url.searchParams.get('account'))
       body.model = modelIdOf(body.model)
-      body.stream = body.stream !== false
+      // 上游只支持流式：无论客户端要 stream 与否，都按流式请求。
+      const wantStream = body.stream !== false
+      body.stream = true
       const result = await client.chatStream(credential, JSON.stringify(body))
       if (!result.ok) {
         return send(res, result.status || 502, {
           error: { code: result.kind, message: result.message, detail: result.detail },
         })
       }
-      res.writeHead(200, {
-        'Content-Type': result.response.headers.get('content-type') || 'text/event-stream; charset=utf-8',
-        'Cache-Control': 'no-cache',
-        Connection: 'keep-alive',
-        'X-Accel-Buffering': 'no',
-      })
-      const reader = result.response.body.getReader()
-      for (;;) {
-        const { done, value } = await reader.read()
-        if (done) break
-        res.write(Buffer.from(value))
+      if (wantStream) {
+        res.writeHead(200, {
+          'Content-Type': result.response.headers.get('content-type') || 'text/event-stream; charset=utf-8',
+          'Cache-Control': 'no-cache', Connection: 'keep-alive', 'X-Accel-Buffering': 'no',
+        })
+        // 上游回的 model 是真实 id（如 hy4-flash），和请求的别名（hy4flash）不同。
+        // 有些客户端校验两者一致，这里把每个 chunk 的 model 改回请求值。
+        const reader = result.response.body.getReader()
+        const requestedModel = body.model
+        let carry = ''
+        for (;;) {
+          const { done, value } = await reader.read()
+          if (done) break
+          let text = carry + Buffer.from(value).toString('utf8')
+          const lines = text.split('\n')
+          carry = lines.pop() ?? ''
+          const fixed = lines.map((line) => {
+            if (!line.startsWith('data:') || line.includes('[DONE]')) return line
+            try {
+              const j = JSON.parse(line.slice(5).trim())
+              if (j.model !== undefined) j.model = requestedModel
+              return 'data: ' + JSON.stringify(j)
+            } catch { return line }
+          })
+          if (fixed.length) res.write(fixed.join('\n') + '\n')
+        }
+        if (carry.trim()) res.write(carry + '\n')
+        res.end()
+        return
       }
-      res.end()
-      return
+      // 非流式：把 SSE 聚合成一条标准 OpenAI 响应
+      const text = await result.response.text()
+      const out = { id: 'chatcmpl-' + randomBytes(8).toString('hex'), object: 'chat.completion', created: Math.floor(Date.now()/1000), model: body.model, choices: [{ index: 0, message: { role: 'assistant', content: '' }, finish_reason: 'stop' }], usage: undefined }
+      let content = ''
+      for (const line of text.split(/\r?\n/)) {
+        if (!line.startsWith('data:')) continue
+        const data = line.slice(5).trim()
+        if (data === '[DONE]') continue
+        try {
+          const j = JSON.parse(data)
+          const delta = j.choices?.[0]?.delta?.content
+          if (typeof delta === 'string') content += delta
+          if (j.usage) out.usage = j.usage
+        } catch {}
+      }
+      out.choices[0].message.content = content
+      return send(res, 200, out)
     }
 
     return fail(res, 404, 'not_found', `no such route: ${req.method} ${path}`)
