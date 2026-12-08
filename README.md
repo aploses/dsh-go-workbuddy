@@ -46,9 +46,17 @@ dsh plugin --profile web add dsh-go-workbuddy
 
 ## 宿主依赖
 
-`@deepseek-ai/dsh-llm`、`@deepseek-ai/schemastery`、`@earendil-works/pi-ai` 等由 **DSH 宿主**
-提供，插件自己不打包它们。装好后第一次加载时，插件会在包内自动建一条指向宿主
-`node_modules` 的链接（`lib/node_modules` 与 `bridge/node_modules`），补过就跳过。
+`@deepseek-ai/dsh-llm`、`@deepseek-ai/dsh-llm-pi-ai`、`@deepseek-ai/schemastery`、
+`@earendil-works/pi-ai` 这 4 个由 **DSH 宿主**提供，插件自己不打包、也不声明成依赖
+（`dependencies` 为空，安装时不会从 npm 下载任何额外包）。
+
+装好后第一次加载时，插件会在包内按**单个包**建软链，指向宿主的同名包：
+
+- `<插件目录>/node_modules/@deepseek-ai/dsh-llm` 等
+- `<插件目录>/bridge/node_modules/` 下的同批包
+
+补过就跳过。只链具体包目录、不链整个宿主 `node_modules`，所以父目录里再跑 npm 也不会
+波及宿主。
 
 宿主位置按以下顺序自动探测，命中即用：
 
@@ -104,8 +112,12 @@ cd <插件目录>/bridge && node bridge.mjs
 **积分一直是「还没读到」**：桥没起来。检查 `127.0.0.1:8792` 是否在监听，或看
 `$DSH_HOME/.workbuddy-bridge-account.json` 是否存在。
 
-**设置里找不到 WorkBuddy 那一栏**：那是网页版设置卡，需要手机浏览器打开 `3080` 的
-「设置 → 能力」；dsh-go 原生界面里对应的是这三个面板。
+**手机「设置 → 能力」里 WorkBuddy 那一栏是只读的**：那是引擎侧配置页，能不能改由 App
+环境决定（需要宿主提供 `dshGoAsyncChange` 能力），有时候会整机所有插件都显示「引擎设置是
+只读的」。这不影响插件本身，改设置请用下面两种方式之一：
+
+- 手机原生面板：签到、切号、模型开关、自动任务都能直接改
+- 网页版：手机浏览器打开 `http://127.0.0.1:3080` → 设置 → 能力 → WorkBuddy
 
 ## 卸载
 
