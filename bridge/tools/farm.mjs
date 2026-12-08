@@ -1,62 +1,29 @@
-// 建一个 node_modules 符号链接农场，让 dsh-connect-workbuddy 的 peer 依赖能以
-// 裸包名解析到（ESM 从包的“真实路径”往上找，所以必须配合 --preserve-symlinks）。
-import { readdir, mkdir, rm, symlink, stat } from 'node:fs/promises'
-import { existsSync } from 'node:fs'
-import { join, dirname, basename } from 'node:path'
+// 给插件补齐宿主依赖的软链，供 ESM 以裸包名解析。
+//
+// 只按包名逐个链接，不把整个宿主 node_modules 链进来：那样只要有人在插件目录里跑一次
+// npm install，npm 就会顺着软链把宿主依赖当成自己的树清理掉，直接把宿主搞坏。
+//
+// 宿主位置由 lib/host.mjs 自动探测（env → argv → require.resolve → /opt 兜底）。
+import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { homedir } from 'node:os'
+import { linkHostDeps, resolveHostModules } from '../../lib/host.mjs'
+
+// 本插件直接依赖的宿主包（core.js 里的 import 全集）。
+const HOST_DEPS = [
+  '@deepseek-ai/dsh-llm',
+  '@deepseek-ai/dsh-llm-pi-ai',
+  '@deepseek-ai/schemastery',
+  '@earendil-works/pi-ai',
+]
 
 const here = dirname(fileURLToPath(import.meta.url))
-const root = dirname(here)
-const nm = join(root, 'node_modules')
+const pkgDir = dirname(dirname(here))
 
-const DSH_HOME = process.env.DSH_HOME || join(homedir(), '.dsh')
-const HOST_NM = process.env.DSH_HOST_MODULES || '/opt/dsh/node_modules'
-const PROFILES = join(DSH_HOME, 'profiles')
-
-async function linkAll(fromDir, intoDir) {
-  let names = []
-  try {
-    names = await readdir(fromDir)
-  } catch {
-    return
-  }
-  for (const name of names) {
-    const target = join(fromDir, name)
-    const dest = join(intoDir, name)
-    try {
-      const st = await stat(target)
-      if (!st.isDirectory()) continue
-    } catch {
-      continue
-    }
-    if (name.startsWith('@')) {
-      await mkdir(dest, { recursive: true })
-      await linkAll(target, dest)
-      continue
-    }
-    if (existsSync(dest)) continue
-    await symlink(target, dest, 'dir')
-  }
+const host = resolveHostModules()
+if (host === '') {
+  console.error('farm: 找不到宿主 node_modules（设 DSH_HOST_NODE_MODULES 后重试）')
+  process.exitCode = 1
+} else {
+  linkHostDeps(pkgDir, HOST_DEPS, ['node_modules', 'bridge/node_modules'])
+  console.log('farm ok: ' + host + ' → ' + join(pkgDir, 'node_modules'))
 }
-
-await rm(nm, { recursive: true, force: true })
-await mkdir(nm, { recursive: true })
-
-// 0) vendor 自带的核心代码：优先用它，彻底不依赖 profile 里装的 dsh-connect-workbuddy
-const vendor = join(root, 'vendor', 'dsh-connect-workbuddy')
-if (existsSync(vendor)) await symlink(vendor, join(nm, 'dsh-connect-workbuddy'), 'dir')
-
-// 1) 宿主自带依赖（@earendil-works/pi-ai、@deepseek-ai/* 等）
-await linkAll(HOST_NM, nm)
-
-// 2) 各 profile 装的插件与 dsh-* 包
-let profiles = []
-try {
-  profiles = await readdir(PROFILES)
-} catch {}
-for (const p of profiles) await linkAll(join(PROFILES, p, 'node_modules'), nm)
-
-const found = existsSync(join(nm, 'dsh-connect-workbuddy'))
-console.log(existsSync(vendor) ? 'farm ok（自带 vendor）: ' + nm : (found ? 'farm ok（profile 副本）: ' + nm : 'farm 缺 dsh-connect-workbuddy'))
-process.exitCode = found ? 0 : 1

@@ -1,7 +1,0 @@
-{
-  "name": "dsh-connect-workbuddy",
-  "version": "5.36.1",
-  "type": "module",
-  "main": "lib/index.js",
-  "exports": { ".": "./lib/index.js" }
-}

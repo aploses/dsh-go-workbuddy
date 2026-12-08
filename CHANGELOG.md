@@ -1,0 +1,172 @@
+# 更新记录
+
+## 1.8.2
+
+修 1.8.0 / 1.8.1 引入的一个**危险副作用**：给宿主依赖建链接时，原来是把整个宿主
+`node_modules` 软链到 `包/node_modules`。只要有人在插件目录里跑一次 `npm install`，
+npm 就会顺着这条软链把宿主依赖当成自己的树来清理，**把宿主的 node_modules 清空**，
+整个 DSH 起不来。
+
+现在改成**逐个包建软链**：只为插件真正 import 的那几个包（`@deepseek-ai/dsh-llm`、
+`dsh-llm-pi-ai`、`schemastery`、`@earendil-works/pi-ai`）在包内建指向宿主对应包目录的
+链接。npm 再清理也只会删掉这几个链接，宿主本体不受影响。
+
+已在隔离环境实测：故意在插件目录跑 `npm install`，假宿主的 4 个包全部幸存。
+
+## 1.8.1
+
+与 1.8.0 内容相同，仅版本号递进（1.8.0 发布时遇到 npm 暂存延迟）。
+
+## 1.8.0
+
+这一版修的是**装不上**：之前所有版本在干净环境里都起不来，只是本地因为链接早就手工建过，
+所以看不出来。
+
+### 根因
+
+`lib/index.js` 顶上有 `import Schema from '@deepseek-ai/schemastery'`。ESM 的静态
+import 会被提升到模块最前面执行，而给宿主依赖建链接的 `__ensureHostDeps()` 排在它后面
+几十行——链接还没建，import 就已经解析失败：
+
+```
+Cannot find package '@deepseek-ai/schemastery'
+```
+
+1.3.5 / 1.4.0 / 1.4.5 / 1.5.0 / 1.6.0 / 1.7.0 / 1.7.1 全部命中，只有本地那种
+「链接已存在」的环境才正常。
+
+### 修复
+
+- **schemastery 改成动态载入**，放在 `__ensureHostDeps()` 之后，和 `core.js` 一起
+  用 try/catch 包住，失败时报出可读原因与排查建议。
+- **宿主位置不再写死**。原来只认 `/opt/dsh/node_modules`、`/opt/dsh-go/node_modules`，
+  用户装在 `/usr/lib`、`~/.npm-global`、nvm、snap 等位置就直接找不到。新增
+  `lib/host.mjs`，按「环境变量 → argv 反推 → require.resolve → /opt 兜底」四级探测，
+  并且要求 `@deepseek-ai/dsh-llm` 与 `@earendil-works/pi-ai` 同时存在，避免链到半残目录。
+- **补回 `bridge/tools/farm.mjs`**。这个文件在改结构时丢了，目录是空的，打包也没带上，
+  但代码仍会去 spawn 它。现在按通用探测重建，结尾校验条件从已不存在的
+  `dsh-connect-workbuddy` 改成 `@deepseek-ai/dsh-llm`。
+- **找不到宿主时直接报错**，不再静默跳过让人只看到「插件没出现」。报错里会列出已尝试的
+  路径，并提示设置 `DSH_HOST_NODE_MODULES`。
+- `startBridge()` 增加 farm 存在性与结果的校验，缺文件或链接没建成都会明确抛错。
+
+### 文档
+
+README 全面重写，原来那份是写给自己的实现笔记，很多内容已经和代码脱节（见 1.8.0 之前的
+说明）。CHANGELOG 补齐 1.1.6 以来的全部版本。
+
+### 验证
+
+- 干净安装 + 宿主在 `/opt/dsh`：加载成功，胶囊 1 · 状态条 1 · 面板 3 · 宿主半侧 5 项
+- 干净安装 + 整份宿主 `node_modules` 换到别的位置：加载成功，链接自动指向新位置
+- 真 `dsh plugin add`：698ms 装完，六个关键文件齐全
+- 宿主彻底缺失：抛出中文排查提示
+
+## 1.7.1
+
+- 原「账号」面板改名为「**自动任务**」，账号切换挪回主面板（`当前使用中` 会标出来）。
+- 自动任务勾选状态改成写完后本地回填，不再出现「勾上又弹回」的闪动。
+- 顺手修了切换账号失败时提示语被截断的问题。
+
+## 1.7.0
+
+- 模型开关、看图开关改成**本地重算列表**：点一下立即生效，不再先刷回旧状态再更新。
+- 账号列表按当前区域过滤，不会混进另一区的号。
+
+## 1.6.2
+
+- 切换账号后，「自动任务」面板按新账号所在的区域重新读取。
+
+## 1.6.1
+
+- 自动任务改完直接回填勾选状态，不再「闪一下又消失」。
+
+## 1.6.0
+
+- 账号池开关统一写进 `regions.<slot>.pool.*`，与网页版「设置 → 能力」读同一份配置；
+  删掉顶层重复的 `poolAutoCheckin` 等字段，避免两处各写各的。
+- 面板文案区分「切换账号」与「改自动任务」，减少误操作。
+
+## 1.5.0 – 1.5.3
+
+- 看图模型从「多选列表」改成**逐行开关**，和模型开关的操作方式统一。
+- 模型行显示上下文长度、积分倍率、是否可看图。
+- 修复早期版本里开关切换后列表闪回旧值的问题。
+
+## 1.4.0 – 1.4.9
+
+- 上游 WorkBuddy 服务端整份并入 `lib/core.js`（此前是 `bridge/vendor/` 副本），
+  同时去掉 `dependencies`，安装零外部依赖。
+- 面板内直接切号（`pick-account`），不用回网页版。
+- 新增账号池总开关与刷新按钮。
+
+## 1.2.x – 1.3.4
+
+内部迭代，没有保留构建产物，不再逐条列出。
+
+## 1.1.5
+
+修 1.1.4 引入的回归：**「设置 → 能力 → WorkBuddy」那一栏消失**。
+
+### 原因
+
+1.1.4 把 provider 从 `dependencies: dsh-connect-workbuddy@^5.36.1` 改成包内 vendor 副本时，
+只拷了服务端，漏了 client 半边：
+
+- vendor 里没有 `lib/client.js`（上游 974 KB）
+- 副本 `package.json` 的 `exports` 只有 `"."`，缺 `"./client"` / `"./locale/*.json"`
+- 副本 `package.json` 没有 `dsh.client` 声明（上游有 4 个 inject + `platform:web`）
+
+服务端照常注册，client 端 UI 不加载，所以设置里那一栏没了。模型调用、积分、签到不受影响。
+
+还有一个连带问题：`cordis.patch.yml` 里 provider 的 `name` 写成了子路径
+`dsh-go-workbuddy/vendor`。`@deepseek-ai/dsh-client-modules` 的 `exactPackageSpecifier()`
+只接受裸包名或路径式 specifier，含 `/` 的子路径直接返回 `undefined` —— 即使把
+`client.js` 补回来，那条 entry 的 client 半边也永远扫不到。
+
+### 修复
+
+- vendor 补成完整包：`lib/client.js`、`locale/{en,zh}.json`、`cordis.patch.yml`、
+  完整 `package.json`（含 `exports ./client` 与 `dsh.client`）。
+- provider entry 的 `name` 改成裸包名 `dsh-connect-workbuddy`；本插件加载时创建
+  `node_modules/dsh-connect-workbuddy → bridge/vendor/dsh-connect-workbuddy` 链接，
+  让 client 端能按裸包名解析到。
+- `package.json` 的 `repository` / `author` / `homepage` 改正为 `aploses/dsh-go-workbuddy`
+  （原来错写成 `YG`，仓库 404）。
+
+感谢用户 wgszyywszh 的详细报告，五条全部命中。
+
+
+
+## 1.1.4
+
+这一版几乎全是修 bug，其中前两条是**装不上**和**装上了也用不了**级别的。
+
+### 修复
+
+- **装不上**：原来把 `dsh-connect-workbuddy` 声明成 `dependencies`，但它的
+  peer 要求 `@deepseek-ai/dsh-home-paths >=0.1.7`，npm 上最新只有 `0.0.1-rc.3`，
+  pnpm 安装直接报 `ERR_PNPM_NO_MATCHING_VERSION`。现在 provider 改用包内
+  vendor 副本，**一个外部依赖都不声明**，`dsh plugin add` 一次装好。
+- **装上了插件起不来**：`cordis.patch.yml` 里的 `name` 写的是开发目录名
+  （`local-workbuddy`），实际包名是 `dsh-go-workbuddy`，loader 解析不到模块。
+  已改成真实包名。
+- **本地桥起不来**：`bridge/bridge.mjs` 硬编码 `import 'dsh-connect-workbuddy'`，
+  自包含后该包不存在了。改为优先加载包内 `./vendor/` 副本。
+- **provider 缺宿主依赖**：`@deepseek-ai/dsh-llm`、`@earendil-works/pi-ai` 等由
+  宿主提供，装包时不会落到 provider 目录。现在插件加载时自动补链接，补过就跳过。
+
+### 新增
+
+- **今日消耗积分**：provider 在处理每一次请求时记录上游结算的积分，按
+  「天 / 小时 / 账号」写入 `~/.dsh/.workbuddy-usage.json`。
+  面板新增「今日消耗」和「今日轮次」。
+- **分账号统计**：切换账号后，「今日消耗 / 今日轮次 / 柱状图」都只看当前账号。
+- **单位**：今日获得、即将过期、今日消耗显示「积分」，轮次显示「轮」。
+- **日期格式**：即将过期显示「1月5日」而不是「1/5」。
+
+### 说明
+
+- 为什么必须由 provider 记账：本地桥（8792）只统计**走桥**的请求，而 DSH 聊天
+  直连 provider 进程内的 shim，那条路桥看不见 —— 这也是旧版「今日请求」永远是
+  0 的原因。

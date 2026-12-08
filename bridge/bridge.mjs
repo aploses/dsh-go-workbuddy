@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// WorkBuddy 本地桥：把 dsh-connect-workbuddy 的登录态 + 上游客户端包成
+// WorkBuddy 本地桥：把上游（已并入 lib/core.js）的登录态 + 上游客户端包成
 // 一个 OpenAI 兼容的 HTTP 服务，任何软件都能直接调用 WorkBuddy 的模型与积分。
 //
 // 用法：
@@ -26,7 +26,8 @@ const here = dirname(fileURLToPath(import.meta.url))
 
 let wb
 try {
-  wb = await import('dsh-connect-workbuddy')
+  // 上游整份代码已并入本包的 lib/core.js（没有第二个包）。
+  wb = await import('../lib/core.js')
 } catch (error) {
   if (process.platform !== 'win32' && !process.execArgv.includes('--preserve-symlinks')) {
     // ESM 解析会回到真实路径，只有带这两个开关才能从农场里找到 peer 依赖
@@ -37,7 +38,7 @@ try {
     )
     process.exit(r.status ?? 1)
   }
-  console.error('[bridge] 载入 dsh-connect-workbuddy 失败：', error.message)
+  console.error('[bridge] 载入 lib/core.js 失败：', error.message)
   console.error('[bridge] 先跑 `node tools/farm.mjs`，并确认插件已装进某个 profile。')
   process.exit(1)
 }
@@ -242,8 +243,16 @@ const server = createServer(async (req, res) => {
       const book = readUsageBook()
       const day = localDay()
       const d = book.days[day] || {}
-      const hours = d.hours || {}
+      // credit/turns 由 provider 自己写（它才看得见 DSH 直连的每次请求）。
+      // account 参数存在时只返回该账号的数，否则返回当天总计。
+      const wantAcct = url.searchParams.get('account') || ''
+      const row = wantAcct !== '' && d.accounts && d.accounts[wantAcct] ? d.accounts[wantAcct] : d
+      const hours = row.hours || {}
       return send(res, 200, {
+        account: wantAcct || null,
+        accounts: d.accounts && typeof d.accounts === 'object' ? Object.keys(d.accounts) : [],
+        credit: Number(row.credit || 0),
+        turns: Number(row.turns || 0),
         requests: Object.values(hours).reduce((n, h) => n + (h.requests || 0), 0),
         totalTokens: Object.values(hours).reduce((n, h) => n + (h.totalTokens || 0), 0),
         hours,
@@ -304,6 +313,8 @@ const server = createServer(async (req, res) => {
           object: 'model',
           created: 0,
           owned_by: 'workbuddy',
+          // 顶层 name 用完整名：App 的模型选择器若优先读 name，就不会只剩品牌后缀
+          ...(typeof m.name === 'string' && m.name !== '' ? { name: m.name } : {}),
           raw: m,
         })),
       })
