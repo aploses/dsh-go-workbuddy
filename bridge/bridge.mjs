@@ -29,17 +29,8 @@ try {
   // 上游整份代码已并入本包的 lib/core.js（没有第二个包）。
   wb = await import('../lib/core.js')
 } catch (error) {
-  if (process.platform !== 'win32' && !process.execArgv.includes('--preserve-symlinks')) {
-    // ESM 解析会回到真实路径，只有带这两个开关才能从农场里找到 peer 依赖
-    const r = spawnSync(
-      process.execPath,
-      ['--preserve-symlinks', '--preserve-symlinks-main', fileURLToPath(import.meta.url), ...process.argv.slice(2)],
-      { stdio: 'inherit', env: process.env }
-    )
-    process.exit(r.status ?? 1)
-  }
   console.error('[bridge] 载入 lib/core.js 失败：', error.message)
-  console.error('[bridge] 先跑 `node tools/farm.mjs`，并确认插件已装进某个 profile。')
+  console.error('[bridge] 先跑 `node bridge/tools/farm.mjs`，或设置 DSH_HOST_NODE_MODULES 指向宿主 node_modules。')
   process.exit(1)
 }
 

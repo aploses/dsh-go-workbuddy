@@ -1,5 +1,23 @@
 # 更新记录
 
+## 1.8.3
+
+修 1.8.2 引入的回归：**本地桥起不来，积分/账号一直读不到**。
+
+1.8.2 改成逐包软链后，桥仍然用 `--preserve-symlinks` 启动。这个开关会让 Node 按软链
+所在的位置解析依赖，于是 `@earendil-works/pi-ai` 内部再引用 `@earendil-works/pi-telemetry`
+时，会在插件目录里找——那里只链了 pi-ai 一个包，直接报：
+
+```
+Cannot find package '@earendil-works/pi-telemetry'
+```
+
+现在桥不再带 `--preserve-symlinks`，按真实路径解析（软链会跟到宿主目录，兄弟包自然找得到），
+并删掉了桥内部那段「带开关自我重启」的重试逻辑。
+
+验证：新包装好后 `node bridge.mjs` 正常监听 8792，`/api/credits`、`/api/accounts`、
+`/v1/models` 全部 200。
+
 ## 1.8.2
 
 修 1.8.0 / 1.8.1 引入的一个**危险副作用**：给宿主依赖建链接时，原来是把整个宿主
