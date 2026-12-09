@@ -236,8 +236,12 @@ const server = createServer(async (req, res) => {
       const d = book.days[day] || {}
       // credit/turns 由 provider 自己写（它才看得见 DSH 直连的每次请求）。
       // account 参数存在时只返回该账号的数，否则返回当天总计。
+      // 指定了账号但这个号当天没有记录时，必须返回空，不能回落到当天合计：
+      // 否则切到没数据的号会显示另一个号的轮次/积分，看起来像两个号数据重叠。
       const wantAcct = url.searchParams.get('account') || ''
-      const row = wantAcct !== '' && d.accounts && d.accounts[wantAcct] ? d.accounts[wantAcct] : d
+      const row = wantAcct === ''
+        ? d
+        : (d.accounts && typeof d.accounts === 'object' && d.accounts[wantAcct]) || {}
       const hours = row.hours || {}
       return send(res, 200, {
         account: wantAcct || null,
