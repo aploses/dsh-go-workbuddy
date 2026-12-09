@@ -235,13 +235,51 @@ const server = createServer(async (req, res) => {
       const day = localDay()
       const d = book.days[day] || {}
       // credit/turns 由 provider 自己写（它才看得见 DSH 直连的每次请求）。
-      // account 参数存在时只返回该账号的数，否则返回当天总计。
+      // account 参数存在时只返回该账号的数，否则返回该区域当天合计。
       // 指定了账号但这个号当天没有记录时，必须返回空，不能回落到当天合计：
       // 否则切到没数据的号会显示另一个号的轮次/积分，看起来像两个号数据重叠。
+      //
+      // 账本不记 region，但同一天里国内版和国际版的账号互不相交，
+      // 所以「不指定账号」时按本区域现有的账号 id 求和，避免两区数据混在一起。
       const wantAcct = url.searchParams.get('account') || ''
-      const row = wantAcct === ''
-        ? d
-        : (d.accounts && typeof d.accounts === 'object' && d.accounts[wantAcct]) || {}
+      // 本区域现有的账号 id：既用于「不指定账号」时求和，也用于校验指定的账号确实在本区，
+      // 避免带着另一区的账号 id 查过来时把那一区的数据显示在本区面板上。
+      let regionIds
+      try {
+        const list = await storeOf(regionOf(req, url)).accounts()
+        regionIds = Array.isArray(list) ? list.map((a) => String(a?.id ?? '')).filter((x) => x !== '') : undefined
+      } catch {}
+      let row
+      if (wantAcct !== '') {
+        // regionIds 为 undefined 表示取不到区域账号列表（桥异常），此时不多加限制；
+        // 拿到了就以它为唯一依据——该区没有这个号就返回空。
+        const inRegion = regionIds === undefined ? true : regionIds.includes(wantAcct)
+        row = inRegion
+          ? (d.accounts && typeof d.accounts === 'object' && d.accounts[wantAcct]) || {}
+          : {}
+      } else {
+        const byAcct = d.accounts && typeof d.accounts === 'object' ? d.accounts : {}
+        // 拿不到区域账号列表（未登录/桥异常）时退回顶层合计，保持旧行为
+        const ids = regionIds
+        if (ids === undefined || ids.length === 0) {
+          row = d
+        } else {
+          row = { credit: 0, turns: 0, hours: {} }
+          for (const id of ids) {
+            const one = byAcct[id]
+            if (!one || typeof one !== 'object') continue
+            row.credit += Number(one.credit ?? 0)
+            row.turns += Number(one.turns ?? 0)
+            for (const [h, v] of Object.entries(one.hours ?? {})) {
+              const cell = (row.hours[h] ??= { requests: 0, totalTokens: 0, credit: 0, turns: 0 })
+              cell.requests += Number(v?.requests ?? 0)
+              cell.totalTokens += Number(v?.totalTokens ?? 0)
+              cell.credit += Number(v?.credit ?? 0)
+              cell.turns += Number(v?.turns ?? 0)
+            }
+          }
+        }
+      }
       const hours = row.hours || {}
       return send(res, 200, {
         account: wantAcct || null,

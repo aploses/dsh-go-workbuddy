@@ -1,6 +1,6 @@
 {
   "name": "dsh-go-workbuddy",
-  "version": "1.8.9",
+  "version": "1.9.4",
   "type": "module",
   "main": "lib/index.js",
   "dsh": {
@@ -83,7 +83,7 @@
       ]
     }
   },
-  "description": "WorkBuddy credits, daily check-in, sign-in and the full provider served from one self-contained package: native dsh-go pills/panels plus the original web settings card, no upstream package dependency.",
+  "description": "WorkBuddy 积分、每日签到与登录，连同完整 provider 打包在一个自包含插件里：dsh-go 原生胶囊与面板，加上网页版设置卡，不依赖任何上游包。",
   "author": "aploses",
   "license": "MIT",
   "homepage": "https://github.com/aploses/dsh-go-workbuddy",
