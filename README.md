@@ -128,3 +128,13 @@ dsh plugin --profile web remove dsh-go-workbuddy
 ## 更新记录
 
 见 [CHANGELOG.md](./CHANGELOG.md)。
+
+
+<details>
+<summary>如果这个项目帮到你了（非必须）</summary>
+
+可以请我喝杯咖啡 ☕
+
+<img src="./docs/wechat-donate.png" alt="微信收款码" width="240">
+
+</details>
