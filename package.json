@@ -1,6 +1,6 @@
 {
   "name": "dsh-go-workbuddy",
-  "version": "1.9.4",
+  "version": "1.9.6",
   "type": "module",
   "main": "lib/index.js",
   "dsh": {
@@ -104,7 +104,9 @@
     "bridge",
     "cordis.patch.yml",
     "README.md",
-    "CHANGELOG.md"
+    "CHANGELOG.md",
+    "LICENSE-UPSTREAM",
+    "THIRD_PARTY_NOTICES"
   ],
   "exports": {
     ".": "./lib/index.js",

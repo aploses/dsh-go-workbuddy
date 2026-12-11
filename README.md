@@ -137,7 +137,8 @@ dsh plugin --profile web remove dsh-go-workbuddy
 [dsh-connect-workbuddy](https://github.com/dingminhua/dsh-connect-workbuddy) 5.36.1，
 已直接并入本包，不再有单独的 vendor 目录，因此**安装时不需要额外下载上游包**。
 模型调用、账号登录、积分接口、签到、网页设置卡都由这部分提供；本插件只负责把它们接到
-手机原生界面里。上游为 MIT 许可，允许随包分发。相对上游的人为改动：`core.js` 里加了
+手机原生界面里。上游为 MIT 许可，允许随包分发（许可全文见 `LICENSE-UPSTREAM`，声明见
+`THIRD_PARTY_NOTICES`）。相对上游的人为改动：`core.js` 里加了
 按天 / 小时 / 账号记录积分消耗的 `recordUsageLedger`。
 
 ## 更新记录

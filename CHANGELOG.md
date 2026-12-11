@@ -1,5 +1,15 @@
 # 更新记录
 
+## 1.9.6
+
+- 随包附上上游 `dsh-connect-workbuddy` 的 MIT 许可全文（`LICENSE-UPSTREAM`）与
+  第三方声明（`THIRD_PARTY_NOTICES`），满足 MIT「分发时保留许可与署名」的要求。
+
+## 1.9.5
+
+- README 增加免责声明：非官方第三方工具、账号风险、出站请求特征（wireProfile / 扰动）说明、
+  数据本地化与无担保条款。
+
 ## 1.9.4
 
 - 修「自动任务点了没反应 / 延时很大」：原来每改一个字段就单独 `describe()` + `mutate()`，
