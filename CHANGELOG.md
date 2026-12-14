@@ -1,5 +1,19 @@
 # 更新记录
 
+
+
+
+## 1.9.7
+
+适配 **dsh 0.3.0-rc.1**（App 升级后插件全部失效的问题）。
+
+- `engines.dsh` 从 `>=0.2.1-rc.2 <0.3.0-0` 放宽为 `>=0.2.1-rc.2 <0.4.0-0`：
+  旧范围明确排除 0.3.x，引擎因此把插件判为不兼容并直接跳过，表现为所有功能消失。
+- 移除 client 注入的 `@deepseek-ai/dsh-client-ui-settings-plugins`：该包已随 DSH
+  0.2.2-rc.3 删除（「设置 → 内置插件」分区整体移除），继续声明会导致加载告警。
+- 实测 0.3.0-rc.1 下 `dsh --dump-config` exit 0、插件不再被跳过、`settings.describe/mutate`
+  与 pi-ai 两个 import 均可用，原生界面三个面板与本地桥（积分/账号/模型）全部正常。
+
 ## 1.9.6
 
 - 随包附上上游 `dsh-connect-workbuddy` 的 MIT 许可全文（`LICENSE-UPSTREAM`）与
