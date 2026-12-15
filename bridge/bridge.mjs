@@ -313,6 +313,60 @@ const server = createServer(async (req, res) => {
       return send(res, 200, credits)
     }
 
+    // 批量取本区域每个账号的积分：面板用它给账号列表显示「剩多少 / 哪天到期」，
+    // 并在账号池启用时算池内合计。走 creditCache（不带 force）复用 5 分钟缓存，
+    // 避免面板慢周期刷新时把上游打爆。
+    if (path === '/api/pool-credits') {
+      const region = regionOf(req, url)
+      const ids = String(url.searchParams.get('accounts') ?? '')
+        .split(',')
+        .map((x) => x.trim())
+        .filter((x) => x !== '')
+      const force = url.searchParams.get('force') === '1'
+      const nowT = Date.now()
+      let names = new Map()
+      try {
+        const accounts = await storeOf(region).accounts()
+        names = new Map(accounts.map((a) => [a.id, a.accountName || a.id]))
+      } catch {}
+      const rows = await Promise.all(
+        ids.map(async (id) => {
+          const key = `${region}:${id}`
+          const hit = creditCache.get(key)
+          if (hit !== undefined && !force && nowT - hit.at < 300_000) {
+            return { id, accountName: names.get(id) ?? id, credits: hit.value }
+          }
+          try {
+            const credential = await credentialOf(region, id)
+            const credits = await client.fetchCredits(credential)
+            creditCache.set(key, { at: nowT, value: credits })
+            return { id, accountName: names.get(id) ?? id, credits }
+          } catch (error) {
+            return {
+              id,
+              accountName: names.get(id) ?? id,
+              error: String((error && error.message) || 'read failed'),
+            }
+          }
+        }),
+      )
+      return send(res, 200, {
+        region,
+        accounts: rows.map((row) => ({
+          id: row.id,
+          accountName: row.accountName,
+          ...(row.credits === undefined
+            ? {}
+            : {
+                credits: Number(row.credits.total ?? 0),
+                expiringSoon: Number(row.credits.expiringSoon ?? 0),
+                nearestExpiryMs: row.credits.nearestExpiryMs,
+              }),
+          ...(row.error === undefined ? {} : { error: row.error }),
+        })),
+      })
+    }
+
     if (path === '/api/checkin') {
       const region = regionOf(req, url)
       const acct = url.searchParams.get('account')
