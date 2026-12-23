@@ -1,6 +1,6 @@
 {
   "name": "dsh-go-workbuddy",
-  "version": "1.9.22",
+  "version": "2.0.0",
   "type": "module",
   "main": "lib/index.js",
   "dsh": {
