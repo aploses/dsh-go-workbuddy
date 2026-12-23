@@ -96,7 +96,10 @@
     "workbuddy",
     "codebuddy",
     "credits",
-    "checkin"
+    "checkin",
+    "今日消耗",
+    "账号池",
+    "状态条轮播"
   ],
   "files": [
     "lib",
