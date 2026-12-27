@@ -46,11 +46,27 @@ const HOST = process.env.WB_BRIDGE_HOST || '127.0.0.1'
 
 // ——— 桥自己的 Bearer ——
 function loadToken() {
-  if (process.env.WB_BRIDGE_TOKEN) return process.env.WB_BRIDGE_TOKEN
   const file = join(homedir(), '.workbuddy-bridge-token')
-  if (existsSync(file)) return readFileSync(file, 'utf8').trim()
-  const token = 'wb-' + randomBytes(24).toString('hex')
-  writeFileSync(file, token + '\n', { mode: 0o600 })
+  // 兼容历史上手动重启命令使用的 $DSH_HOME/.workbuddy-bridge-token：
+  // 两份文件必须一致，否则插件读一份、桥读另一份，所有请求都会 401，
+  // 界面上会被误判为「登录已失效」。
+  const dshFile = join(process.env.DSH_HOME || join(homedir(), '.dsh'), '.workbuddy-bridge-token')
+  const envToken = typeof process.env.WB_BRIDGE_TOKEN === 'string' ? process.env.WB_BRIDGE_TOKEN.trim() : ''
+  const fromFile = (path) => {
+    try {
+      const text = readFileSync(path, 'utf8').trim()
+      return text === '' ? '' : text
+    } catch { return '' }
+  }
+  let token = envToken || fromFile(file) || fromFile(dshFile)
+  if (token === '') {
+    token = 'wb-' + randomBytes(24).toString('hex')
+  }
+  for (const path of [file, dshFile]) {
+    try {
+      if (fromFile(path) !== token) writeFileSync(path, token + '\n', { mode: 0o600 })
+    } catch {}
+  }
   return token
 }
 const TOKEN = loadToken()
@@ -185,6 +201,7 @@ const server = createServer(async (req, res) => {
   const path = url.pathname
   try {
     if (path === '/health') {
+      if (!authorized(req)) return fail(res, 401, 'unauthorized', 'Bearer token required')
       const out = { ok: true, plugin: WORKBUDDY_CONNECT_VERSION, features: ['accounts', 'credits', 'checkin', 'models', 'chat', 'login'], regions: {} }
       for (const region of ['cn', 'global']) {
         try {
