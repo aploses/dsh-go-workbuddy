@@ -39,10 +39,37 @@ const {
   WorkBuddyUpstreamClient,
   workbuddyOwnAuthPath,
   WORKBUDDY_CONNECT_VERSION,
+  workbuddyAccountId,
 } = wb
 
 const PORT = Number(process.env.WB_BRIDGE_PORT || 8792)
 const HOST = process.env.WB_BRIDGE_HOST || '127.0.0.1'
+const DSH_HOME = process.env.DSH_HOME || join(homedir(), '.dsh')
+
+// 插件原生面板切号时写入的选中账号文件；任何走本桥的 agent 都要跟它一致。
+function selectedAccountOf(region) {
+  const file = join(homedir(), `.workbuddy-bridge-account.${region === 'global' ? 'global' : 'cn'}.json`)
+  try {
+    const v = JSON.parse(readFileSync(file, 'utf8')).account
+    if (typeof v === 'string' && v !== '') return v
+  } catch {}
+  return ''
+}
+
+// 账号池开启时 provider 会把当前轮换到的号写在这里；桥优先跟随它。
+function poolSelectedAccountOf(region) {
+  const file = join(DSH_HOME, `.workbuddy-pool-selected.${region === 'global' ? 'global' : 'cn'}.json`)
+  try {
+    const v = JSON.parse(readFileSync(file, 'utf8')).account
+    if (typeof v === 'string' && v !== '') return v
+  } catch {}
+  return ''
+}
+
+function saveAccountSelection(region, id) {
+  const file = join(homedir(), `.workbuddy-bridge-account.${region === 'global' ? 'global' : 'cn'}.json`)
+  try { writeFileSync(file, JSON.stringify({ account: id }), 'utf8') } catch {}
+}
 
 // ——— 桥自己的 Bearer ——
 function loadToken() {
@@ -76,34 +103,24 @@ const client = new WorkBuddyUpstreamClient()
 const creditCache = new Map()
 const checkinCache = new Map()
 
-// ——— 本机用量账本（对齐码道 .codearts-usage.json 的格式）———
-// 上游只给「每次请求的 usage」，不按「本机」维度统计；这里把经本桥发出的请求
-// 累计成按天 / 小时 / 账号 / 模型的 token 用量，落盘在 $DSH_HOME/.workbuddy-usage.json。
-const USAGE_FILE = join(process.env.DSH_HOME || join(homedir(), '.dsh'), '.workbuddy-usage.json')
+// ——— 本机用量账本（与 provider 的 .workbuddy-usage.json 同格式）———
+// 上游按每次请求返回 usage.credit；这里把经本桥发出的请求也累计到同一本账，
+// 字段（credit / turns / hours / accounts）与 provider 完全一致，避免 agent 请求
+// 在面板上显示成 0 或记到 unknown。
+const USAGE_FILE = join(DSH_HOME, '.workbuddy-usage.json')
 const USAGE_RETENTION_DAYS = 30
 function localDay(at = Date.now()) {
   const d = new Date(at), p = (n) => String(n).padStart(2, '0')
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`
 }
 function localHour(at = Date.now()) { return String(new Date(at).getHours()).padStart(2, '0') }
-function posInt(v) { return typeof v === 'number' && Number.isFinite(v) && v > 0 ? Math.floor(v) : 0 }
-function nested(details, key) { return details && typeof details === 'object' ? details[key] : undefined }
-function usageFromRaw(raw) {
-  const prompt = posInt(raw?.prompt_tokens)
-  const completion = posInt(raw?.completion_tokens)
-  const cached = Math.min(posInt(nested(raw?.prompt_tokens_details, 'cached_tokens') ?? raw?.cached_tokens ?? raw?.prompt_cache_hit_tokens), prompt)
-  const reasoning = Math.min(posInt(nested(raw?.completion_tokens_details, 'reasoning_tokens') ?? raw?.reasoning_tokens), completion)
-  const total = posInt(raw?.total_tokens) || (prompt + completion)
-  return { requests: 1, promptTokens: prompt, completionTokens: completion, totalTokens: total, cachedTokens: cached, reasoningTokens: reasoning }
-}
-function emptyTotals() { return { requests: 0, promptTokens: 0, completionTokens: 0, totalTokens: 0, cachedTokens: 0, reasoningTokens: 0 } }
-function addTotals(into, add) {
-  into.requests += add.requests || 0
-  into.promptTokens += add.promptTokens || 0
-  into.completionTokens += add.completionTokens || 0
-  into.totalTokens += add.totalTokens || 0
-  into.cachedTokens += add.cachedTokens || 0
-  into.reasoningTokens += add.reasoningTokens || 0
+function addTurn(into, credit, hour) {
+  into.credit = Number(into.credit || 0) + credit
+  into.turns = Number(into.turns || 0) + 1
+  into.hours ||= {}
+  const cell = into.hours[hour] ||= { credit: 0, turns: 0 }
+  cell.credit = Number(cell.credit || 0) + credit
+  cell.turns = Number(cell.turns || 0) + 1
 }
 function readUsageBook() {
   try { const d = JSON.parse(readFileSync(USAGE_FILE, 'utf8')); return d && typeof d === 'object' && d.days ? d : { version: 1, days: {} } }
@@ -112,18 +129,16 @@ function readUsageBook() {
 let usageWriteQueue = Promise.resolve()
 function recordUsage(raw, account, model) {
   if (!raw) return
-  const t = usageFromRaw(raw)
-  if (t.totalTokens <= 0 && t.promptTokens <= 0) return
+  const credit = typeof raw.credit === 'number' && Number.isFinite(raw.credit) ? raw.credit : 0
+  const acct = account || 'unknown'
   usageWriteQueue = usageWriteQueue.then(() => {
     try {
       const book = readUsageBook()
       const day = localDay(), hour = localHour()
-      const d = book.days[day] || (book.days[day] = { models: {}, accounts: {}, hours: {} })
-      d.models ||= {}; d.accounts ||= {}; d.hours ||= {}
-      for (const [bucket, key] of [[d.models, model || 'unknown'], [d.accounts, account || 'unknown'], [d.hours, hour]]) {
-        bucket[key] ||= emptyTotals()
-        addTotals(bucket[key], t)
-      }
+      const d = book.days[day] || (book.days[day] = { credit: 0, turns: 0, hours: {}, accounts: {} })
+      d.accounts ||= {}
+      addTurn(d, credit, hour)
+      addTurn(d.accounts[acct] ||= { credit: 0, turns: 0, hours: {} }, credit, hour)
       // 只留最近 N 天
       const keys = Object.keys(book.days).sort()
       while (keys.length > USAGE_RETENTION_DAYS) delete book.days[keys.shift()]
@@ -147,14 +162,36 @@ function storeOf(region) {
   return s
 }
 
-async function credentialOf(region, accountId) {
+// 每次解析前同步插件写入的选中账号：面板切号后，所有 agent 的下一条请求立刻跟着切。
+// 选中的号不在本区 vault 里时交由 store 回退到默认账号（最新登录），不让请求挂死。
+function syncSelection(region) {
   const store = storeOf(region)
+  const selected = poolSelectedAccountOf(region) || selectedAccountOf(region)
+  const want = selected === '' ? undefined : selected
+  if (store.selectedAccountId() !== want) store.selectAccount(selected)
+  return store
+}
+
+async function credentialOf(region, accountId) {
+  const store = syncSelection(region)
   if (accountId) {
     const c = await store.credentialFor(accountId)
     if (c === undefined) throw Object.assign(new Error('account not found'), { status: 404 })
     return c
   }
   return await store.resolve()
+}
+
+async function accountsOf(region) {
+  const store = syncSelection(region)
+  const selected = store.selectedAccountId()
+  const accounts = await store.accounts()
+  let defaultId = ''
+  if (selected === undefined || !accounts.some((a) => String(a?.id ?? '') === selected)) {
+    try { defaultId = workbuddyAccountId(await store.resolve()) } catch {}
+  }
+  const effective = selected !== undefined && accounts.some((a) => String(a?.id ?? '') === selected) ? selected : defaultId
+  return accounts.map((a) => ({ ...a, selected: String(a?.id ?? '') === effective }))
 }
 
 function send(res, status, body, headers = {}) {
@@ -205,7 +242,7 @@ const server = createServer(async (req, res) => {
       const out = { ok: true, plugin: WORKBUDDY_CONNECT_VERSION, features: ['accounts', 'credits', 'checkin', 'models', 'chat', 'login'], regions: {} }
       for (const region of ['cn', 'global']) {
         try {
-          const accounts = await storeOf(region).accounts()
+          const accounts = await accountsOf(region)
           out.regions[region] = { accounts: accounts.length, authPath: workbuddyOwnAuthPath(region) }
         } catch (error) {
           out.regions[region] = { error: String(error && error.message) }
@@ -241,6 +278,22 @@ const server = createServer(async (req, res) => {
       return send(res, 200, { ok: true, account: target })
     }
 
+    // 也允许 agent 直接切号（写同一份选中文件，原生面板同步看到）。
+    if (path === '/api/account/select' && req.method === 'POST') {
+      const region = regionOf(req, url)
+      const payload = JSON.parse((await readBody(req)) || '{}')
+      const id = String(payload.account ?? url.searchParams.get('account') ?? '')
+      const accounts = await storeOf(region).accounts()
+      if (id !== '' && !accounts.some((a) => String(a?.id ?? '') === id)) {
+        return fail(res, 404, 'account_not_found', 'account is not in this region')
+      }
+      saveAccountSelection(region, id)
+      syncSelection(region)
+      creditCache.clear()
+      checkinCache.clear()
+      return send(res, 200, { ok: true, region, account: id })
+    }
+
     if (path === '/api/cache/clear') {
       creditCache.clear()
       checkinCache.clear()
@@ -251,7 +304,7 @@ const server = createServer(async (req, res) => {
       const book = readUsageBook()
       const day = localDay()
       const d = book.days[day] || {}
-      // credit/turns 由 provider 自己写（它才看得见 DSH 直连的每次请求）。
+      // provider 与 bridge 共用这一本账（credit/turns/hours/accounts 同格式）。
       // account 参数存在时只返回该账号的数，否则返回该区域当天合计。
       // 指定了账号但这个号当天没有记录时，必须返回空，不能回落到当天合计：
       // 否则切到没数据的号会显示另一个号的轮次/积分，看起来像两个号数据重叠。
@@ -263,7 +316,7 @@ const server = createServer(async (req, res) => {
       // 避免带着另一区的账号 id 查过来时把那一区的数据显示在本区面板上。
       let regionIds
       try {
-        const list = await storeOf(regionOf(req, url)).accounts()
+        const list = await accountsOf(regionOf(req, url))
         regionIds = Array.isArray(list) ? list.map((a) => String(a?.id ?? '')).filter((x) => x !== '') : undefined
       } catch {}
       let row
@@ -288,7 +341,7 @@ const server = createServer(async (req, res) => {
             row.credit += Number(one.credit ?? 0)
             row.turns += Number(one.turns ?? 0)
             for (const [h, v] of Object.entries(one.hours ?? {})) {
-              const cell = (row.hours[h] ??= { requests: 0, totalTokens: 0, credit: 0, turns: 0 })
+              const cell = (row.hours[h] ??= { credit: 0, turns: 0 })
               cell.requests += Number(v?.requests ?? 0)
               cell.totalTokens += Number(v?.totalTokens ?? 0)
               cell.credit += Number(v?.credit ?? 0)
@@ -303,14 +356,14 @@ const server = createServer(async (req, res) => {
         accounts: d.accounts && typeof d.accounts === 'object' ? Object.keys(d.accounts) : [],
         credit: Number(row.credit || 0),
         turns: Number(row.turns || 0),
-        requests: Object.values(hours).reduce((n, h) => n + (h.requests || 0), 0),
-        totalTokens: Object.values(hours).reduce((n, h) => n + (h.totalTokens || 0), 0),
+        requests: Number(row.requests || 0),
+        totalTokens: Number(row.totalTokens || 0),
         hours,
       })
     }
 
     if (path === '/api/accounts') {
-      const accounts = await storeOf(regionOf(req, url)).accounts()
+      const accounts = await accountsOf(regionOf(req, url))
       return send(res, 200, { accounts })
     }
 
@@ -343,7 +396,7 @@ const server = createServer(async (req, res) => {
       const nowT = Date.now()
       let names = new Map()
       try {
-        const accounts = await storeOf(region).accounts()
+        const accounts = await accountsOf(region)
         names = new Map(accounts.map((a) => [a.id, a.accountName || a.id]))
       } catch {}
       const rows = await Promise.all(
@@ -429,6 +482,7 @@ const server = createServer(async (req, res) => {
       const body = JSON.parse(raw)
       const region = regionOf(req, url, body.model)
       const credential = await credentialOf(region, url.searchParams.get('account'))
+      const usedAccount = url.searchParams.get('account') || workbuddyAccountId(credential) || ''
       body.model = modelIdOf(body.model)
       // 上游只支持流式：无论客户端要 stream 与否，都按流式请求。
       const wantStream = body.stream !== false
@@ -461,7 +515,7 @@ const server = createServer(async (req, res) => {
             try {
               const j = JSON.parse(line.slice(5).trim())
               if (j.model !== undefined) j.model = requestedModel
-              if (j.usage) recordUsage(j.usage, aid, requestedModel)
+              if (j.usage) recordUsage(j.usage, aid || usedAccount, requestedModel)
               return 'data: ' + JSON.stringify(j)
             } catch { return line }
           })
@@ -483,7 +537,7 @@ const server = createServer(async (req, res) => {
           const j = JSON.parse(data)
           const delta = j.choices?.[0]?.delta?.content
           if (typeof delta === 'string') content += delta
-          if (j.usage) { out.usage = j.usage; recordUsage(j.usage, url.searchParams.get('account') || '', body.model) }
+          if (j.usage) { out.usage = j.usage; recordUsage(j.usage, usedAccount, body.model) }
         } catch {}
       }
       out.choices[0].message.content = content

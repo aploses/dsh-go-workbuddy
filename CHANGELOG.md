@@ -1,15 +1,21 @@
 # 更新记录
 
+## 2.0.4
+
+**账号池轮换也同步给所有 agent。**
+
+- provider 每次池轮换把当前账号写入 `$DSH_HOME/.workbuddy-pool-selected.<region>.json`，关闭账号池时清空；
+- 本地桥优先读取池轮换账号，其次才是面板选中账号；OpenCode / Claude Code 等所有走桥的 agent 与 DSH 直连使用同一个号；
+- 沿用 2.0.3 的 `/api/accounts` selected 状态与统一格式用量账本。
 
 
+## 2.0.3
 
+**本地桥统一选中账号：所有 agent 切号跟着原生面板走。**
 
-
-
-
-
-
-
+- 桥每次解析凭据前读取插件写入的 `~/.workbuddy-bridge-account.<region>.json`，OpenCode / Claude Code 等任何走 `127.0.0.1:8792` 的 agent 都跟随面板切号；选中账号被移除时回退默认账号；
+- `/api/accounts` 返回与插件一致的 `selected` 状态；新增 `POST /api/account/select` 让 agent 也能切号并同步回面板；
+- 修复 agent 请求的用量账本记到 `unknown` 的问题，现在记到实际使用的账号。
 
 
 ## 2.0.2
@@ -645,7 +651,6 @@ README 全面重写，原来那份是写给自己的实现笔记，很多内容�
   （原来错写成 `YG`，仓库 404）。
 
 感谢用户 wgszyywszh 的详细报告，五条全部命中。
-
 
 
 ## 1.1.4
