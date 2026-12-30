@@ -138,13 +138,12 @@ dsh plugin --profile web remove dsh-go-workbuddy
 | `cordis.patch.yml` | entry 声明 |
 
 上游 WorkBuddy 服务端（作者 dingminhua，MIT）：
-`lib/core.js`、`lib/client.js`、`lib/host-heartbeat-BxjdI1KZ.js` 取自
-[dsh-connect-workbuddy](https://github.com/dingminhua/dsh-connect-workbuddy) 5.36.1，
+`lib/core.js`、`lib/client.js`、`lib/host-heartbeat-Djt-MhCQ.js` 取自
+[dsh-connect-workbuddy](https://github.com/dingminhua/dsh-connect-workbuddy) 5.43.12，
 已直接并入本包，不再有单独的 vendor 目录，因此**安装时不需要额外下载上游包**。
 模型调用、账号登录、积分接口、签到、网页设置卡都由这部分提供；本插件只负责把它们接到
 手机原生界面里。上游为 MIT 许可，允许随包分发（许可全文见 `LICENSE-UPSTREAM`，声明见
-`THIRD_PARTY_NOTICES`）。相对上游的人为改动：`core.js` 里加了
-按天 / 小时 / 账号记录积分消耗的 `recordUsageLedger`。
+`THIRD_PARTY_NOTICES`）。相对上游的人为改动：`core.js` 里加了按天 / 小时 / 账号记录积分消耗的 `recordUsageLedger`、国际版签到活动动态判断、`DeepSeek-` 模型名显示成 `DeepSeek `，并把池轮换号落盘给本地桥；`host-heartbeat` 保留旧版无 owner vault 记录的续期兼容和共用 vault 的跨进程刷新避让。
 
 ## 更新记录
 

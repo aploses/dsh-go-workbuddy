@@ -13,6 +13,8 @@ const HOST_DEPS = [
   '@deepseek-ai/dsh-llm',
   '@deepseek-ai/dsh-llm-pi-ai',
   '@deepseek-ai/schemastery',
+  '@deepseek-ai/dsh-atomic-write',
+  '@deepseek-ai/dsh-home-paths',
   '@earendil-works/pi-ai',
 ]
 
