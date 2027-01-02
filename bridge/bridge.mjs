@@ -40,6 +40,7 @@ const {
   workbuddyOwnAuthPath,
   WORKBUDDY_CONNECT_VERSION,
   workbuddyAccountId,
+  sortModelsForPicker,
 } = wb
 
 const PORT = Number(process.env.WB_BRIDGE_PORT || 8792)
@@ -465,7 +466,7 @@ const server = createServer(async (req, res) => {
       return send(res, 200, {
         object: 'list',
         region,
-        data: read.models.map((m) => ({
+        data: sortModelsForPicker(read.models).map((m) => ({
           id: prefix + m.id,
           object: 'model',
           created: 0,
