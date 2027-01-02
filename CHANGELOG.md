@@ -1,5 +1,10 @@
 # 更新记录
 
+## 2.1.2
+
+- 同步上游 5.43.14：修复 5.43.12 引入的历史会话账号路由回归（`403 account_unavailable`，DSH 界面会误报“凭据不可用/API 密钥无效”）；会话头缺失时从 live session/agent registry 精确恢复，历史会话 follow/auto/显式绑定恢复正常。
+- 同步上游其余更新：`autoPaidFallback` 免费模型 6004 可付费同账号重试一次、仅启用免费变体时付费兜底保留、CN 视频模型目录修复、账号测试 skipped 原因细化等。
+
 ## 2.1.1
 
 - 放宽 DSH 引擎版本范围，与上游 dsh-connect-workbuddy 一致：`>=0.1.7-rc.1 <0.5.0-0`，可在 DSH 0.4.x（含 0.4.0-rc.2）上安装。
